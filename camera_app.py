@@ -435,6 +435,7 @@ HTML = r"""<!doctype html>
     let stream = null;
     let busy = false;
     let lastPrediction = null;
+    let userSelectedDevice = null;
 
     function setStatus(text, kind = "") {
       statusBox.textContent = text;
@@ -472,16 +473,37 @@ HTML = r"""<!doctype html>
     }
 
     async function listCameras() {
+      const activeTrack = stream ? stream.getVideoTracks()[0] : null;
+      const activeSettings = activeTrack ? activeTrack.getSettings() : null;
+      const activeDeviceId = activeSettings ? activeSettings.deviceId : null;
+
       cameraSelect.innerHTML = "";
       try {
         const devices = await navigator.mediaDevices.enumerateDevices();
         const cameras = devices.filter((device) => device.kind === "videoinput");
+        let backCameraId = null;
+
         cameras.forEach((camera, index) => {
           const option = document.createElement("option");
           option.value = camera.deviceId;
-          option.textContent = camera.label || `Camera ${index + 1}`;
+          const label = camera.label || `Camera ${index + 1}`;
+          option.textContent = label;
           cameraSelect.append(option);
+
+          const lowerLabel = label.toLowerCase();
+          if (lowerLabel.includes("back") || lowerLabel.includes("rear") || lowerLabel.includes("environment")) {
+            backCameraId = camera.deviceId;
+          }
         });
+
+        if (activeDeviceId) {
+          cameraSelect.value = activeDeviceId;
+        } else if (userSelectedDevice) {
+          cameraSelect.value = userSelectedDevice;
+        } else if (backCameraId) {
+          cameraSelect.value = backCameraId;
+        }
+
         if (!cameras.length) {
           const option = document.createElement("option");
           option.textContent = "No camera found";
@@ -501,10 +523,9 @@ HTML = r"""<!doctype html>
         return;
       }
 
-      const selectedDevice = cameraSelect.value;
       const constraints = {
-        video: selectedDevice
-          ? { deviceId: { exact: selectedDevice }, width: { ideal: 1280 }, height: { ideal: 720 } }
+        video: userSelectedDevice
+          ? { deviceId: { exact: userSelectedDevice }, width: { ideal: 1280 }, height: { ideal: 720 } }
           : { facingMode: "environment", width: { ideal: 1280 }, height: { ideal: 720 } },
         audio: false,
       };
@@ -612,6 +633,7 @@ HTML = r"""<!doctype html>
     captureBtn.addEventListener("click", captureAndPredict);
     restartBtn.addEventListener("click", startCamera);
     cameraSelect.addEventListener("change", () => {
+      userSelectedDevice = cameraSelect.value;
       if (stream) startCamera();
     });
     window.addEventListener("beforeunload", stopCamera);
