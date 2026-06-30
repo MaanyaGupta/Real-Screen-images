@@ -489,7 +489,7 @@ HTML = r"""<!doctype html>
       const ctx = capture.getContext("2d", { willReadFrequently: true });
       ctx.drawImage(video, 0, 0, capture.width, capture.height);
 
-      const frame = capture.toDataURL("image/jpeg", 0.82);
+      const frame = capture.toDataURL("image/png");
       const startedAt = performance.now();
 
       try {
