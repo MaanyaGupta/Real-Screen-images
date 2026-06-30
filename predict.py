@@ -23,13 +23,13 @@ from pathlib import Path
 
 import numpy as np
 
-from features import extract_from_path
+from features import extract_feature_vector, extract_from_path
 
 MODEL_PATH = Path(__file__).parent / "model_fast.json"
 
 
 def load_model(path=MODEL_PATH):
-    with open(path, "r") as f:
+    with open(path, "r", encoding="utf-8") as f:
         return json.load(f)
 
 
@@ -54,11 +54,12 @@ def _eval_tree(tree, x):
     return value[node]
 
 
-def predict_score(img_path, model):
-    x = extract_from_path(img_path)
+def predict_score_from_features(x, model):
     mean = np.array(model["scaler_mean"])
     std = np.array(model["scaler_std"])
     x_scaled = (x - mean) / std
+    if "selected_idx" in model:
+        x_scaled = x_scaled[model["selected_idx"]]
 
     model_type = model.get("model_type", "logreg")
 
@@ -76,6 +77,23 @@ def predict_score(img_path, model):
         b = model["bias"]
         logit = x_scaled @ w + b
         return float(sigmoid(logit))
+
+
+def predict_score_from_bgr(img_bgr, model):
+    """Return P(screen/fake) for an already-decoded OpenCV BGR image."""
+    return predict_score_from_features(extract_feature_vector(img_bgr), model)
+
+
+def predict_score(img_path, model):
+    return predict_score_from_features(extract_from_path(img_path), model)
+
+
+def decision_threshold(model):
+    return float(model.get("suggested_threshold", 0.5))
+
+
+def model_family(model):
+    return model.get("model_type", "classifier")
 
 
 def main():

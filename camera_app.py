@@ -1,7 +1,7 @@
 """
 camera_app.py
 -------------
-Live webcam demo for the real-photo vs screen-photo classifier.
+Camera capture demo for the real-photo vs fake/screen-photo classifier.
 
 Run:
     python camera_app.py
@@ -9,8 +9,9 @@ Run:
 Then open:
     http://127.0.0.1:8000
 
-The browser captures camera frames and sends them to this local Python server,
-which runs the existing feature extractor and model_fast.json.
+The browser captures one camera image when you click the button, sends it to
+this local Python server, and the server runs the same prediction helpers used
+by predict.py.
 """
 
 import argparse
@@ -24,7 +25,7 @@ from urllib.parse import urlparse
 import cv2
 import numpy as np
 
-from features import extract_feature_vector
+from predict import decision_threshold, load_model, model_family, predict_score_from_bgr
 
 
 APP_DIR = Path(__file__).resolve().parent
@@ -37,7 +38,7 @@ HTML = r"""<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Live Screen Detector</title>
+  <title>Camera Fake Detector</title>
   <style>
     :root {
       color-scheme: light;
@@ -117,6 +118,7 @@ HTML = r"""<!doctype html>
     }
 
     video,
+    canvas.capture,
     canvas.overlay {
       position: absolute;
       inset: 0;
@@ -131,6 +133,17 @@ HTML = r"""<!doctype html>
 
     canvas.capture {
       display: none;
+      z-index: 1;
+      background: #141820;
+    }
+
+    canvas.capture.visible {
+      display: block;
+    }
+
+    canvas.overlay {
+      z-index: 2;
+      pointer-events: none;
     }
 
     .empty-state {
@@ -192,6 +205,11 @@ HTML = r"""<!doctype html>
       background: var(--accent-strong);
     }
 
+    button.secondary {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
     button:disabled {
       cursor: not-allowed;
       opacity: 0.55;
@@ -233,6 +251,26 @@ HTML = r"""<!doctype html>
     .score strong {
       color: var(--ink);
       font-size: 1.35rem;
+    }
+
+    .probabilities {
+      display: grid;
+      gap: 14px;
+      margin: 18px 0 8px;
+    }
+
+    .probability-label {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 8px;
+      color: var(--muted);
+    }
+
+    .probability-label strong {
+      color: var(--ink);
+      font-size: 1.25rem;
     }
 
     .meter {
@@ -318,8 +356,8 @@ HTML = r"""<!doctype html>
   <main>
     <header>
       <div>
-        <h1>Live Screen Detector</h1>
-        <p class="subtitle">Camera frames are classified locally by this project&apos;s trained model.</p>
+        <h1>Camera Fake Detector</h1>
+        <p class="subtitle">Capture a camera image and classify it locally with predict.py.</p>
       </div>
     </header>
 
@@ -332,13 +370,14 @@ HTML = r"""<!doctype html>
           <div id="emptyState" class="empty-state">
             <div>
               <strong>Camera preview is paused</strong>
-              Press Start Camera and allow browser access.
+              Press Allow Camera and approve browser access.
             </div>
           </div>
         </div>
         <div class="controls">
           <div class="button-row">
-            <button id="startBtn" class="primary">Start Camera</button>
+            <button id="startBtn" class="primary">Allow Camera</button>
+            <button id="captureBtn" class="secondary" disabled>Capture &amp; Predict</button>
             <button id="stopBtn" disabled>Stop</button>
           </div>
           <select id="cameraSelect" aria-label="Camera source"></select>
@@ -346,13 +385,24 @@ HTML = r"""<!doctype html>
       </div>
 
       <aside class="panel">
-        <div class="result-label">Live Result</div>
+        <div class="result-label">Prediction</div>
         <div id="verdict" class="verdict">Waiting</div>
-        <div class="score">
-          <span>Screen probability</span>
-          <strong id="scoreValue">--</strong>
+        <div class="probabilities">
+          <div>
+            <div class="probability-label">
+              <span>Real probability</span>
+              <strong id="realValue">--</strong>
+            </div>
+            <div class="meter"><span id="realBar"></span></div>
+          </div>
+          <div>
+            <div class="probability-label">
+              <span>Fake probability</span>
+              <strong id="fakeValue">--</strong>
+            </div>
+            <div class="meter"><span id="fakeBar"></span></div>
+          </div>
         </div>
-        <div class="meter"><span id="meterBar"></span></div>
         <div class="meta">
           <div><span>Threshold</span><strong id="thresholdValue">--</strong></div>
           <div><span>Latency</span><strong id="latencyValue">--</strong></div>
@@ -369,18 +419,20 @@ HTML = r"""<!doctype html>
     const overlay = document.getElementById("overlay");
     const emptyState = document.getElementById("emptyState");
     const startBtn = document.getElementById("startBtn");
+    const captureBtn = document.getElementById("captureBtn");
     const stopBtn = document.getElementById("stopBtn");
     const cameraSelect = document.getElementById("cameraSelect");
     const verdict = document.getElementById("verdict");
-    const scoreValue = document.getElementById("scoreValue");
-    const meterBar = document.getElementById("meterBar");
+    const realValue = document.getElementById("realValue");
+    const realBar = document.getElementById("realBar");
+    const fakeValue = document.getElementById("fakeValue");
+    const fakeBar = document.getElementById("fakeBar");
     const thresholdValue = document.getElementById("thresholdValue");
     const latencyValue = document.getElementById("latencyValue");
     const modelValue = document.getElementById("modelValue");
     const statusBox = document.getElementById("status");
 
     let stream = null;
-    let timer = null;
     let busy = false;
     let lastPrediction = null;
 
@@ -391,8 +443,18 @@ HTML = r"""<!doctype html>
 
     function setRunning(running) {
       startBtn.disabled = running;
+      captureBtn.disabled = !running || busy;
       stopBtn.disabled = !running;
       emptyState.style.display = running ? "none" : "grid";
+      if (!running) {
+        capture.classList.remove("visible");
+      }
+    }
+
+    function setPredicting(predicting) {
+      busy = predicting;
+      captureBtn.disabled = predicting || !stream;
+      captureBtn.textContent = predicting ? "Predicting..." : "Capture & Predict";
     }
 
     async function loadHealth() {
@@ -453,9 +515,7 @@ HTML = r"""<!doctype html>
         await video.play();
         await listCameras();
         setRunning(true);
-        setStatus("Classifying live frames.", "ready");
-        timer = window.setInterval(sendFrame, 750);
-        sendFrame();
+        setStatus("Camera is ready. Capture an image to predict.", "ready");
         drawOverlay();
       } catch (err) {
         setRunning(false);
@@ -464,33 +524,32 @@ HTML = r"""<!doctype html>
     }
 
     function stopCamera() {
-      if (timer) {
-        window.clearInterval(timer);
-        timer = null;
-      }
       if (stream) {
         stream.getTracks().forEach((track) => track.stop());
         stream = null;
       }
       video.srcObject = null;
+      lastPrediction = null;
       setRunning(false);
     }
 
-    async function sendFrame() {
+    async function captureAndPredict() {
       if (!stream || busy || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) {
         return;
       }
 
-      busy = true;
+      setPredicting(true);
       const maxWidth = 640;
       const ratio = video.videoHeight / Math.max(video.videoWidth, 1);
       capture.width = maxWidth;
       capture.height = Math.round(maxWidth * ratio);
       const ctx = capture.getContext("2d", { willReadFrequently: true });
       ctx.drawImage(video, 0, 0, capture.width, capture.height);
+      capture.classList.add("visible");
 
       const frame = capture.toDataURL("image/png");
       const startedAt = performance.now();
+      setStatus("Running predict.py model on the captured image.", "ready");
 
       try {
         const res = await fetch("/predict", {
@@ -506,23 +565,29 @@ HTML = r"""<!doctype html>
       } catch (err) {
         setStatus(err.message, "error");
       } finally {
-        busy = false;
+        setPredicting(false);
       }
     }
 
     function updatePrediction(data, roundTripMs) {
       lastPrediction = data;
-      const pct = Math.round(data.score * 100);
-      const isScreen = data.label === "screen";
-      verdict.textContent = isScreen ? "Screen" : "Real Photo";
-      verdict.style.color = isScreen ? "var(--warn)" : "var(--good)";
-      scoreValue.textContent = `${pct}%`;
-      meterBar.style.width = `${pct}%`;
-      meterBar.style.background = isScreen ? "var(--warn)" : "var(--good)";
+      const fakeProbability = data.fake_probability ?? data.score;
+      const realProbability = data.real_probability ?? (1 - fakeProbability);
+      const fakePct = Math.round(fakeProbability * 100);
+      const realPct = Math.round(realProbability * 100);
+      const isFake = data.label === "fake" || data.label === "screen";
+      verdict.textContent = isFake ? "Fake" : "Real";
+      verdict.style.color = isFake ? "var(--warn)" : "var(--good)";
+      realValue.textContent = `${realPct}%`;
+      fakeValue.textContent = `${fakePct}%`;
+      realBar.style.width = `${realPct}%`;
+      fakeBar.style.width = `${fakePct}%`;
+      realBar.style.background = "var(--good)";
+      fakeBar.style.background = isFake ? "var(--warn)" : "var(--accent)";
       thresholdValue.textContent = data.threshold.toFixed(2);
       latencyValue.textContent = `${Math.round(data.elapsed_ms || roundTripMs)} ms`;
       modelValue.textContent = data.model_family || "Model";
-      setStatus("Live result updated.", "ready");
+      setStatus("Prediction complete.", "ready");
     }
 
     function drawOverlay() {
@@ -536,7 +601,7 @@ HTML = r"""<!doctype html>
 
       if (stream && lastPrediction) {
         ctx.lineWidth = 4;
-        ctx.strokeStyle = lastPrediction.label === "screen" ? "#b45309" : "#1f8a4c";
+        ctx.strokeStyle = (lastPrediction.label === "fake" || lastPrediction.label === "screen") ? "#b45309" : "#1f8a4c";
         ctx.strokeRect(14, 14, rect.width - 28, rect.height - 28);
       }
 
@@ -544,6 +609,7 @@ HTML = r"""<!doctype html>
     }
 
     startBtn.addEventListener("click", startCamera);
+    captureBtn.addEventListener("click", captureAndPredict);
     stopBtn.addEventListener("click", stopCamera);
     cameraSelect.addEventListener("change", () => {
       if (stream) startCamera();
@@ -574,8 +640,7 @@ class Predictor:
             )
             return
         try:
-            with self.model_path.open("r", encoding="utf-8") as f:
-                self.bundle = json.load(f)
+            self.bundle = load_model(self.model_path)
             self.error = None
         except Exception as exc:
             self.error = f"Could not load model: {exc}"
@@ -588,57 +653,18 @@ class Predictor:
     def threshold(self):
         if not self.ready:
             return 0.5
-        return float(self.bundle.get("suggested_threshold", 0.5))
+        return decision_threshold(self.bundle)
 
     @property
     def model_family(self):
         if not self.ready:
             return None
-        return self.bundle.get("model_type", "classifier")
+        return model_family(self.bundle)
 
     def predict(self, img_bgr):
         if not self.ready:
             raise RuntimeError(self.error or "Model is not ready.")
-
-        x = extract_feature_vector(img_bgr)
-        mean = np.array(self.bundle["scaler_mean"])
-        std = np.array(self.bundle["scaler_std"])
-        x_scaled = (x - mean) / std
-        if "selected_idx" in self.bundle:
-            x_scaled = x_scaled[self.bundle["selected_idx"]]
-
-        model_type = self.bundle.get("model_type", "logreg")
-        if model_type == "gboost":
-            tree_sum = sum(_eval_tree(tree, x_scaled) for tree in self.bundle["trees"])
-            raw = self.bundle["offset"] + self.bundle["learning_rate"] * tree_sum
-            return float(_sigmoid(raw))
-        if model_type == "random_forest":
-            probs = [_eval_tree(tree, x_scaled) for tree in self.bundle["trees"]]
-            return float(np.mean(probs))
-
-        weights = np.array(self.bundle["weights"])
-        bias = self.bundle["bias"]
-        return float(_sigmoid(x_scaled @ weights + bias))
-
-
-def _sigmoid(x):
-    return 1.0 / (1.0 + np.exp(-x))
-
-
-def _eval_tree(tree, x):
-    feature = tree["feature"]
-    threshold = tree["threshold"]
-    left = tree["children_left"]
-    right = tree["children_right"]
-    value = tree["value"]
-
-    node = 0
-    while left[node] != -1:
-        if x[feature[node]] <= threshold[node]:
-            node = left[node]
-        else:
-            node = right[node]
-    return value[node]
+        return predict_score_from_bgr(img_bgr, self.bundle)
 
 
 def decode_data_url(data_url):
@@ -701,10 +727,13 @@ class CameraHandler(BaseHTTPRequestHandler):
             score = self.predictor.predict(img)
             elapsed_ms = (cv2.getTickCount() - start) * 1000 / cv2.getTickFrequency()
             threshold = self.predictor.threshold
+            label = "fake" if score >= threshold else "real"
 
             self.send_json({
                 "score": score,
-                "label": "screen" if score >= threshold else "real",
+                "fake_probability": score,
+                "real_probability": 1.0 - score,
+                "label": label,
                 "threshold": threshold,
                 "elapsed_ms": elapsed_ms,
                 "model_family": self.predictor.model_family,

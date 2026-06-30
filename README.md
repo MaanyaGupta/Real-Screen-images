@@ -1,6 +1,16 @@
 # Real vs. Screen Image Detector
 
-This repository contains a lightweight, machine-learning-based web application that uses your camera to distinguish between a "real scene" (live photo) and a "screen recapture" (taking a picture of a phone or monitor). 
+This repository contains a lightweight, machine-learning-based web application that uses your camera to distinguish between a "real scene" (live photo) and a "fake/screen recapture" (taking a picture of a phone or monitor).
+
+## Camera App
+
+Run the local app:
+
+```bash
+python camera_app.py
+```
+
+Then open `http://127.0.0.1:8000`, press **Allow Camera**, approve browser camera access, and press **Capture & Predict**. The page captures one image, sends it to the Python backend, and reports both the real and fake probabilities using the same prediction helpers as `predict.py`.
 
 ## Methodology: Fixing the Double-JPEG Compression Artifact
 
