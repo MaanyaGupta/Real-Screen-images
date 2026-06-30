@@ -378,7 +378,7 @@ HTML = r"""<!doctype html>
           <div class="button-row">
             <button id="startBtn" class="primary">Allow Camera</button>
             <button id="captureBtn" class="secondary" disabled>Capture &amp; Predict</button>
-            <button id="stopBtn" disabled>Stop</button>
+            <button id="restartBtn" disabled>Restart</button>
           </div>
           <select id="cameraSelect" aria-label="Camera source"></select>
         </div>
@@ -420,7 +420,7 @@ HTML = r"""<!doctype html>
     const emptyState = document.getElementById("emptyState");
     const startBtn = document.getElementById("startBtn");
     const captureBtn = document.getElementById("captureBtn");
-    const stopBtn = document.getElementById("stopBtn");
+    const restartBtn = document.getElementById("restartBtn");
     const cameraSelect = document.getElementById("cameraSelect");
     const verdict = document.getElementById("verdict");
     const realValue = document.getElementById("realValue");
@@ -444,7 +444,7 @@ HTML = r"""<!doctype html>
     function setRunning(running) {
       startBtn.disabled = running;
       captureBtn.disabled = !running || busy;
-      stopBtn.disabled = !running;
+      restartBtn.disabled = !running;
       emptyState.style.display = running ? "none" : "grid";
       if (!running) {
         capture.classList.remove("visible");
@@ -610,7 +610,7 @@ HTML = r"""<!doctype html>
 
     startBtn.addEventListener("click", startCamera);
     captureBtn.addEventListener("click", captureAndPredict);
-    stopBtn.addEventListener("click", stopCamera);
+    restartBtn.addEventListener("click", startCamera);
     cameraSelect.addEventListener("change", () => {
       if (stream) startCamera();
     });
