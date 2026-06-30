@@ -3,7 +3,7 @@
 This repository contains a lightweight, machine-learning-based application that uses your camera to distinguish between a "real scene" (live photo) and a "fake/screen recapture" (taking a picture of a phone or monitor). 
 
 ## 🚀 Quick Start: Camera App
-Live Demo - 
+Live Demo - https://real-screen-images.onrender.com/
 
 
 
